@@ -177,10 +177,11 @@ export const stores = {
 		connection: RateLimitRedisSource | string;
 		prefix?: string;
 	}): RateLimitStoreFactory {
+		const { connection } = options;
 		const source: RateLimitRedisSource =
-			typeof options.connection === "string"
-				? () => quasarConnection(options.connection as string)
-				: options.connection;
+			typeof connection === "string"
+				? () => quasarConnection(connection)
+				: connection;
 		return () => new RedisRateLimitStore(source, { prefix: options.prefix });
 	},
 };

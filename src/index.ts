@@ -904,12 +904,15 @@ function computeCors(
 		headers["access-control-allow-methods"] = allowedMethods.join(", ");
 
 		// A requested header outside the allowed ones refuses the preflight.
+		// One set, not an array scan per name: with `headers: true` the allowed
+		// list IS the requested one, and its length is the client's to choose.
 		const requested = splitHeaderList(requestHeaders);
 		const allowList = allowedRequestHeaders(cfg, requested, ctx);
-		const lowered = allowList.map((h) => h.toLowerCase());
-		const disallowed = requested.find(
-			(h) => h.toLowerCase() !== "origin" && !lowered.includes(h.toLowerCase()),
-		);
+		const lowered = new Set(allowList.map((h) => h.toLowerCase()));
+		const disallowed = requested.find((h) => {
+			const name = h.toLowerCase();
+			return name !== "origin" && !lowered.has(name);
+		});
 		if (disallowed) return { headers, varyOrigin, preflight };
 		if (allowList.length > 0) {
 			headers["access-control-allow-headers"] = allowList.join(", ");

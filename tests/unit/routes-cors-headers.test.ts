@@ -207,6 +207,43 @@ describe("blackhole > CORS options", () => {
 		expect(preflight((requested) => requested, "x-a, x-b")).toBe("x-a, x-b");
 	});
 
+	// A list the policy derives from the request (`headers: true`, or a
+	// callback like this one) is as long as the client makes it. Checking each
+	// requested name against an array was n(n+1)/2 string comparisons: 40,000
+	// names cost about a second of CPU per preflight. A set keeps it to a few
+	// milliseconds. Measured in this thread's CPU time, not wall time, so a
+	// loaded machine does not fail it; the bound leaves a wide margin on both
+	// sides. Names still match without regard to case, and `Origin` needs no
+	// allowing.
+	it("checks a long requested header list in linear time", () => {
+		const names = Array.from({ length: 40_000 }, (_, i) => `x-h${i}`);
+		const upper = names.map((name) => name.toUpperCase());
+		const preflight = () =>
+			corsOf(
+				{
+					origin: true,
+					headers: (requested) =>
+						requested
+							.filter((name) => name !== "Origin")
+							.map((name) => name.toUpperCase()),
+				},
+				"https://a.example",
+				{
+					method: "OPTIONS",
+					requestMethod: "POST",
+					requestHeaders: `${names.join(", ")}, Origin`,
+				},
+			);
+		preflight();
+		const before = process.threadCpuUsage();
+		const result = preflight();
+		const spent = process.threadCpuUsage(before);
+		expect(result?.headers["access-control-allow-headers"]).toBe(
+			upper.join(", "),
+		);
+		expect((spent.user + spent.system) / 1000).toBeLessThan(250);
+	});
+
 	it("refuses an unknown option instead of dropping it", () => {
 		const cors = { origin: true, exposeHeader: ["X-Total"] };
 		expect(() => createBlackhole({ csrf: false, cors })).toThrow(

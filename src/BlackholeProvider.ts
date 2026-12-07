@@ -20,11 +20,18 @@ import {
 	type BlackholeOptions,
 	createBlackhole,
 } from "./index.js";
-import { LimiterManager, limiterStores } from "./limiter.js";
+import {
+	type LimiterEmitter,
+	LimiterManager,
+	limiterStores,
+} from "./limiter.js";
 import { clearLimiter, setLimiter } from "./services/limiter.js";
 
 interface BlackholeContainer {
 	singleton(token: unknown, factory: () => unknown): void;
+	/** Whether `token` is bound: with `resolve`, how the app's emitter is found. */
+	has?(token: unknown): boolean;
+	resolve?(token: unknown): Promise<unknown>;
 }
 
 interface BlackholeConfigStore {
@@ -94,8 +101,18 @@ function bindCsrfToSession(
 	return { enabled: csrf ?? true, session: hasSession };
 }
 
+function isLimiterEmitter(value: unknown): value is LimiterEmitter {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		typeof Reflect.get(value, "emit") === "function"
+	);
+}
+
 export default class BlackholeProvider {
 	#limiter: LimiterManager | undefined;
+	/** The application's emitter, found at boot (none: no limiter events). */
+	#emitter: LimiterEmitter | undefined;
 
 	constructor(protected app: BlackholeAppContext) {}
 
@@ -108,7 +125,12 @@ export default class BlackholeProvider {
 			default: "memory",
 			stores: { memory: limiterStores.memory() },
 		};
-		const limiter = new LimiterManager(limiterConfig);
+		// The manager exists from register on, the application's emitter only
+		// once every provider has registered: the manager reports through this
+		// relay, which forwards to the emitter `boot()` finds.
+		const limiter = new LimiterManager(limiterConfig, {
+			emit: (event, data) => this.#emitter?.emit(event, data),
+		});
 		this.#limiter = limiter;
 		setLimiter(limiter);
 		this.app.container.singleton(BLACKHOLE_LIMITER_KEY, () => limiter);
@@ -141,6 +163,19 @@ export default class BlackholeProvider {
 				secret: config.secret ?? process.env.APP_KEY,
 			});
 		});
+	}
+
+	/**
+	 * Report refused requests on the application's emitter (`limit:exceeded`),
+	 * when the container binds one under `emitter`.
+	 */
+	async boot() {
+		const { container } = this.app;
+		if (!container.has?.("emitter") || container.resolve === undefined) {
+			return;
+		}
+		const emitter = await container.resolve("emitter");
+		if (isLimiterEmitter(emitter)) this.#emitter = emitter;
 	}
 
 	shutdown() {

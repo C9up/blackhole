@@ -798,6 +798,50 @@ export const limiterStores = {
 	},
 };
 
+// ── Events ───────────────────────────────────────────────────────────────
+
+/** What the `limit:exceeded` event carries. */
+export interface LimiterExceededEvent {
+	/** The key that went over its budget, as the caller gave it. */
+	key: string;
+	/** Where the key stood when the request was refused. */
+	response: LimiterResponse;
+	/**
+	 * True when the limit runs in dry run mode: the request was let through,
+	 * and would have been refused otherwise.
+	 */
+	dryRun: boolean;
+}
+
+/**
+ * The slice of an event emitter the limiter reports through: `emit(name,
+ * data)`, which both `@c9up/ream`'s emitter and AdonisJS' expose. Structural,
+ * so blackhole imports no emitter; a host hands its own to the
+ * {@link LimiterManager}, and one that hands none gets no events.
+ */
+export interface LimiterEmitter {
+	emit(event: string, data: unknown): unknown;
+}
+
+/**
+ * Report a refused request -- or, in dry run, one that would have been -- on
+ * `limit:exceeded`.
+ *
+ * NAMED DEVIATION from @adonisjs/limiter, which calls `emit` bare: a listener
+ * that throws turned the 429 into a 500, or failed a dry run request that
+ * must pass, and an emitter's rejected promise went unhandled. The event is
+ * reported; its listeners never decide the request.
+ */
+function notifyExceeded(
+	emitter: LimiterEmitter | undefined,
+	data: LimiterExceededEvent,
+): void {
+	if (emitter === undefined) return;
+	void (async () => emitter.emit("limit:exceeded", data))().catch(() => {
+		// A failing listener is the listener's problem, not the request's.
+	});
+}
+
 // ── The limiter ──────────────────────────────────────────────────────────
 
 /** A budget: `requests` per `duration`, optionally blocking for `blockDuration`. */
@@ -809,9 +853,14 @@ export interface LimiterOptions {
 	blockDuration?: number | string;
 }
 
-/** Counts against one budget in one store. */
+/**
+ * Counts against one budget in one store. Given an emitter, it reports every
+ * refused request on `limit:exceeded`; counting alone (`increment`, `set`)
+ * reports nothing.
+ */
 export class Limiter {
 	readonly #store: LimiterStore;
+	readonly #emitter: LimiterEmitter | undefined;
 	/** Requests allowed per window. */
 	readonly requests: number;
 	/** The window, in seconds. */
@@ -819,13 +868,18 @@ export class Limiter {
 	/** How long a key over its budget is blocked, in seconds (0: not blocked). */
 	readonly blockDuration: number;
 
-	constructor(store: LimiterStore, options: LimiterOptions) {
+	constructor(
+		store: LimiterStore,
+		options: LimiterOptions,
+		emitter?: LimiterEmitter,
+	) {
 		if (!Number.isSafeInteger(options.requests) || options.requests <= 0) {
 			throw new E_BLACKHOLE_INVALID_RATE_LIMIT([
 				`limiter requests must be a positive whole number, got ${String(options.requests)}.`,
 			]);
 		}
 		this.#store = store;
+		this.#emitter = emitter;
 		this.requests = options.requests;
 		this.duration = durationToSeconds(options.duration, "a limiter duration");
 		if (this.duration <= 0) {
@@ -872,8 +926,15 @@ export class Limiter {
 	 * Count `amount` requests (default 1) against `key`. Throws a
 	 * {@link ThrottleException} once the key is over its budget — and, with a
 	 * `blockDuration`, blocks it for that long the moment it goes over.
+	 *
+	 * `dryRun` only flags the `limit:exceeded` event: the exception is still
+	 * thrown, and letting the request through is the caller's call.
 	 */
-	async consume(key: string, amount = 1): Promise<LimiterResponse> {
+	async consume(
+		key: string,
+		amount = 1,
+		options?: { dryRun?: boolean },
+	): Promise<LimiterResponse> {
 		const points = amount > 0 ? amount : 1;
 		let record = await this.#store.increment(
 			this.#stored(key),
@@ -890,7 +951,13 @@ export class Limiter {
 					this.blockDuration,
 				);
 			}
-			throw new E_TOO_MANY_REQUESTS(this.#response(record));
+			const response = this.#response(record);
+			notifyExceeded(this.#emitter, {
+				key,
+				response,
+				dryRun: options?.dryRun ?? false,
+			});
+			throw new E_TOO_MANY_REQUESTS(response);
 		}
 		return this.#response(record);
 	}
@@ -981,7 +1048,10 @@ export class Limiter {
 		amount?: number,
 	): Promise<T | undefined> {
 		const response = await this.get(key);
-		if (response && response.consumed > response.limit) return undefined;
+		if (response && response.consumed > response.limit) {
+			notifyExceeded(this.#emitter, { key, response, dryRun: false });
+			return undefined;
+		}
 		try {
 			await this.consume(key, amount);
 		} catch (error) {
@@ -1017,6 +1087,11 @@ export class Limiter {
 		const reserved = await this.increment(key, points);
 		// Refused when the key had no attempt left before this one.
 		if (reserved.consumed - points >= reserved.limit) {
+			notifyExceeded(this.#emitter, {
+				key,
+				response: reserved,
+				dryRun: false,
+			});
 			return [new E_TOO_MANY_REQUESTS(reserved), null];
 		}
 		let result: T;
@@ -1049,12 +1124,17 @@ export interface MultiLimiterOptions extends LimiterOptions {
  */
 export class MultiLimiter {
 	readonly #limiters: { key: string; limiter: Limiter }[];
+	readonly #emitter: LimiterEmitter | undefined;
 
-	constructor(limiters: { key: string | number; limiter: Limiter }[]) {
+	constructor(
+		limiters: { key: string | number; limiter: Limiter }[],
+		emitter?: LimiterEmitter,
+	) {
 		this.#limiters = limiters.map(({ key, limiter }) => ({
 			key: String(key),
 			limiter,
 		}));
+		this.#emitter = emitter;
 	}
 
 	/** The limiters, each with its key. */
@@ -1143,10 +1223,19 @@ export class MultiLimiter {
 		callback: () => T | Promise<T>,
 	): Promise<[ThrottleException, null] | [null, T]> {
 		const reserved = await this.increment();
-		const exhausted = reserved.find(
+		const index = reserved.findIndex(
 			(response) => response.consumed > response.limit,
 		);
-		if (exhausted) return [new E_TOO_MANY_REQUESTS(exhausted), null];
+		const exhausted = reserved[index];
+		const entry = this.#limiters[index];
+		if (exhausted !== undefined && entry !== undefined) {
+			notifyExceeded(this.#emitter, {
+				key: entry.key,
+				response: exhausted,
+				dryRun: false,
+			});
+			return [new E_TOO_MANY_REQUESTS(exhausted), null];
+		}
 		let result: T;
 		try {
 			result = await callback();
@@ -1187,6 +1276,8 @@ export class HttpLimiter {
 	#store?: string;
 	#key?: string | number;
 	#exceptionModifier: (error: ThrottleException) => void = () => {};
+	/** Count without refusing: see {@link HttpLimiter.dryRun}. */
+	#dryRun = false;
 
 	/**
 	 * @param manager - the manager, or a function answering it when the limit
@@ -1226,10 +1317,32 @@ export class HttpLimiter {
 		return this;
 	}
 
-	/** Adjust the 429 before it is thrown (message, status, headers). */
+	/**
+	 * Adjust the 429 before it is thrown (message, status, headers). Not
+	 * called in dry run mode, where nothing is thrown.
+	 */
 	limitExceeded(callback: (error: ThrottleException) => void): this {
 		this.#exceptionModifier = callback;
 		return this;
+	}
+
+	/**
+	 * Count requests without ever refusing one: a request over the limit is
+	 * reported on `limit:exceeded` with `dryRun: true`, then let through. To
+	 * measure what a limit would do to real traffic before enforcing it.
+	 *
+	 * The counters live under their own keys, so enforcing the limit later
+	 * starts from fresh ones, and the response carries no rate-limit headers,
+	 * so clients cannot tell the limit exists.
+	 */
+	dryRun(enabled = true): this {
+		this.#dryRun = enabled;
+		return this;
+	}
+
+	/** Whether the limit runs in dry run mode. */
+	isDryRun(): boolean {
+		return this.#dryRun;
 	}
 
 	toJSON(): {
@@ -1237,18 +1350,21 @@ export class HttpLimiter {
 		requests?: number;
 		duration?: number | string;
 		blockDuration?: number | string;
+		dryRun?: boolean;
 	} {
 		return {
 			store: this.#store,
 			requests: this.#requests,
 			duration: this.#duration,
 			blockDuration: this.#blockDuration,
+			...(this.#dryRun ? { dryRun: true } : {}),
 		};
 	}
 
 	/**
 	 * Count this request under `<prefix>_<key>` (the client IP by default; an
-	 * IPv6 client by its /64). Throws a {@link ThrottleException} when over.
+	 * IPv6 client by its /64), or `<prefix>_dry_<key>` in dry run mode. Throws
+	 * a {@link ThrottleException} when over, unless in dry run mode.
 	 */
 	async throttle(
 		prefix: string,
@@ -1267,17 +1383,27 @@ export class HttpLimiter {
 			this.#store === undefined
 				? manager.use(options)
 				: manager.use(this.#store, options);
-		const key = `${prefix}_${this.#key ?? `ip_${clientKey(ctx.request.ip())}`}`;
+		const namespace = this.#dryRun ? `${prefix}_dry` : prefix;
+		const key = `${namespace}_${this.#key ?? `ip_${clientKey(ctx.request.ip())}`}`;
 		const current = await limiter.get(key);
 		if (current && current.consumed > current.limit) {
+			notifyExceeded(manager.emitter, {
+				key,
+				response: current,
+				dryRun: this.#dryRun,
+			});
+			if (this.#dryRun) return current;
 			const error = new E_TOO_MANY_REQUESTS(current);
 			this.#exceptionModifier(error);
 			throw error;
 		}
 		try {
-			return await limiter.consume(key);
+			return await limiter.consume(key, undefined, { dryRun: this.#dryRun });
 		} catch (error) {
-			if (error instanceof E_TOO_MANY_REQUESTS) this.#exceptionModifier(error);
+			if (error instanceof E_TOO_MANY_REQUESTS) {
+				if (this.#dryRun) return error.response;
+				this.#exceptionModifier(error);
+			}
 			throw error;
 		}
 	}
@@ -1298,10 +1424,15 @@ export type ThrottleMiddleware = (
 /** Hands out limiters, one per store and budget, and defines throttles. */
 export class LimiterManager {
 	readonly config: LimiterConfig;
+	/**
+	 * Where refused requests are reported, on `limit:exceeded`. Handed to each
+	 * limiter as it is created.
+	 */
+	emitter?: LimiterEmitter;
 	/** The limiters handed out, by store name, then by budget. */
 	readonly #limiters = new Map<string, Map<string, Limiter>>();
 
-	constructor(config: LimiterConfig) {
+	constructor(config: LimiterConfig, emitter?: LimiterEmitter) {
 		if (!config.stores[config.default]) {
 			const known = Object.keys(config.stores);
 			throw new E_BLACKHOLE_UNKNOWN_STORE([
@@ -1310,6 +1441,7 @@ export class LimiterManager {
 			]);
 		}
 		this.config = config;
+		this.emitter = emitter;
 	}
 
 	/** A limiter in the default store, or in the named one. */
@@ -1346,7 +1478,7 @@ export class LimiterManager {
 		}
 		const cached = storeLimiters.get(id);
 		if (cached) return cached;
-		const limiter = new Limiter(factory(), options);
+		const limiter = new Limiter(factory(), options, this.emitter);
 		storeLimiters.set(id, limiter);
 		return limiter;
 	}
@@ -1379,6 +1511,7 @@ export class LimiterManager {
 				key,
 				limiter: this.use(store, budget),
 			})),
+			this.emitter,
 		);
 	}
 
@@ -1396,7 +1529,8 @@ export class LimiterManager {
 	 * A route middleware enforcing the limit `builder` returns for each
 	 * request (`null` lets the request through uncounted). Over the limit it
 	 * throws a {@link ThrottleException}; otherwise the response carries
-	 * `X-RateLimit-Limit` and `X-RateLimit-Remaining`.
+	 * `X-RateLimit-Limit` and `X-RateLimit-Remaining`, unless the limit runs
+	 * in dry run mode.
 	 */
 	define(
 		name: string,
@@ -1447,6 +1581,7 @@ export function defineThrottle(
 		if (!limiter) return next();
 		const response = await limiter.throttle(name, ctx);
 		await next();
+		if (limiter.isDryRun()) return;
 		ctx.response.header("X-RateLimit-Limit", String(response.limit));
 		ctx.response.header("X-RateLimit-Remaining", String(response.remaining));
 	};

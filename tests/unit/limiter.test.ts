@@ -8,6 +8,8 @@ import BlackholeProvider, {
 import { ThrottleException } from "../../src/errors.js";
 import {
 	Limiter,
+	type LimiterEmitter,
+	type LimiterExceededEvent,
 	type LimiterHttpContext,
 	LimiterManager,
 	type LimiterRedisClient,
@@ -365,6 +367,224 @@ describe("blackhole > limiter service and provider", () => {
 				message: expect.stringMatching(/not in `stores`/),
 			}),
 		);
+	});
+});
+
+/** An emitter recording every `limit:exceeded` it is handed. */
+function recordingEmitter() {
+	const events: LimiterExceededEvent[] = [];
+	const emitter: LimiterEmitter = {
+		emit(event, data) {
+			if (event === "limit:exceeded" && isExceededEvent(data)) {
+				events.push(data);
+			}
+		},
+	};
+	return { emitter, events };
+}
+
+function isExceededEvent(value: unknown): value is LimiterExceededEvent {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		typeof Reflect.get(value, "key") === "string" &&
+		Reflect.get(value, "response") instanceof LimiterResponse &&
+		typeof Reflect.get(value, "dryRun") === "boolean"
+	);
+}
+
+describe("blackhole > limiter dry run", () => {
+	it("counts without refusing, on its own counters, without headers", async () => {
+		const { emitter, events } = recordingEmitter();
+		const manager = new LimiterManager(
+			{ default: "memory", stores: { memory: limiterStores.memory() } },
+			emitter,
+		);
+		let dryRun = true;
+		const modifier = vi.fn();
+		const throttle = manager.define("api", () =>
+			manager.allowRequests(1).every(60).dryRun(dryRun).limitExceeded(modifier),
+		);
+		const next = vi.fn(async () => {});
+		const sent: Record<string, string>[] = [];
+		for (let i = 0; i < 3; i++) {
+			const request = httpContext("198.51.100.40");
+			await throttle(request.ctx, next);
+			sent.push(request.sent.headers);
+		}
+		expect(next).toHaveBeenCalledTimes(3);
+		expect(sent).toEqual([{}, {}, {}]);
+		expect(modifier).not.toHaveBeenCalled();
+		expect(
+			events.map(({ key, response, dryRun }) => ({
+				key,
+				consumed: response.consumed,
+				dryRun,
+			})),
+		).toEqual([
+			{ key: "api_dry_ip_198.51.100.40", consumed: 2, dryRun: true },
+			{ key: "api_dry_ip_198.51.100.40", consumed: 2, dryRun: true },
+		]);
+
+		// Enforcing it starts from fresh counters, then refuses and says so.
+		dryRun = false;
+		events.length = 0;
+		const first = httpContext("198.51.100.40");
+		await throttle(first.ctx, next);
+		expect(first.sent.headers["X-RateLimit-Remaining"]).toBe("0");
+		await expect(
+			throttle(httpContext("198.51.100.40").ctx, next),
+		).rejects.toBeInstanceOf(ThrottleException);
+		expect(next).toHaveBeenCalledTimes(4);
+		expect(modifier).toHaveBeenCalledTimes(1);
+		expect(events).toEqual([
+			{
+				key: "api_ip_198.51.100.40",
+				response: expect.objectContaining({ consumed: 2 }),
+				dryRun: false,
+			},
+		]);
+	});
+
+	it("reports the mode and serializes it", () => {
+		const manager = new LimiterManager({
+			default: "memory",
+			stores: { memory: limiterStores.memory() },
+		});
+		const limit = manager.allowRequests(1).every(60);
+		expect(limit.isDryRun()).toBe(false);
+		expect(limit.dryRun().isDryRun()).toBe(true);
+		expect(limit.toJSON()).toMatchObject({ dryRun: true });
+		expect(limit.dryRun(false).isDryRun()).toBe(false);
+		expect(limit.toJSON()).not.toHaveProperty("dryRun");
+	});
+});
+
+describe("blackhole > limit:exceeded", () => {
+	function managerWith(emitter: LimiterEmitter) {
+		return new LimiterManager(
+			{ default: "memory", stores: { memory: limiterStores.memory() } },
+			emitter,
+		);
+	}
+
+	it("reports each refused request, and nothing for counting alone", async () => {
+		const { emitter, events } = recordingEmitter();
+		const manager = managerWith(emitter);
+		const limit = manager.use({ requests: 1, duration: 60 });
+		await limit.increment("counted", 5);
+		await limit.set("counted", 9);
+		expect(events).toEqual([]);
+
+		await limit.consume("k");
+		await expect(limit.consume("k")).rejects.toBeInstanceOf(ThrottleException);
+		await expect(
+			limit.consume("k", 1, { dryRun: true }),
+		).rejects.toBeInstanceOf(ThrottleException);
+		const callback = vi.fn();
+		expect(await limit.attempt("k", callback)).toBeUndefined();
+		expect(callback).not.toHaveBeenCalled();
+
+		const login = manager.use({ requests: 1, duration: 60 });
+		await expect(
+			login.penalize("login", () => {
+				throw new Error("wrong password");
+			}),
+		).rejects.toThrow("wrong password");
+		const [error] = await login.penalize("login", callback);
+		expect(error).toBeInstanceOf(ThrottleException);
+
+		expect(events.map(({ key, dryRun }) => ({ key, dryRun }))).toEqual([
+			{ key: "k", dryRun: false },
+			{ key: "k", dryRun: true },
+			{ key: "k", dryRun: false },
+			{ key: "login", dryRun: false },
+		]);
+	});
+
+	it("reports the key a multi limiter ran out on", async () => {
+		const { emitter, events } = recordingEmitter();
+		const multi = managerWith(emitter).multi([
+			{ key: "per_minute", requests: 5, duration: 60 },
+			{ key: "per_day", requests: 1, duration: 86_400 },
+		]);
+		await expect(
+			multi.penalize(() => {
+				throw new Error("wrong password");
+			}),
+		).rejects.toThrow("wrong password");
+		const [error] = await multi.penalize(() => "never");
+		expect(error).toBeInstanceOf(ThrottleException);
+		expect(events).toEqual([
+			{
+				key: "per_day",
+				response: expect.objectContaining({ limit: 1 }),
+				dryRun: false,
+			},
+		]);
+	});
+
+	it("keeps the decision when a listener throws or rejects", async () => {
+		const throwing = managerWith({
+			emit() {
+				throw new Error("listener failed");
+			},
+		});
+		const rejecting = managerWith({
+			emit: () => Promise.reject(new Error("listener failed")),
+		});
+		for (const manager of [throwing, rejecting]) {
+			const enforced = manager.define("enforced", () =>
+				manager.allowRequests(1).every(60),
+			);
+			const dry = manager.define("dry", () =>
+				manager.allowRequests(1).every(60).dryRun(),
+			);
+			const next = vi.fn(async () => {});
+			await enforced(httpContext("198.51.100.50").ctx, next);
+			await expect(
+				enforced(httpContext("198.51.100.50").ctx, next),
+			).rejects.toBeInstanceOf(ThrottleException);
+			await dry(httpContext("198.51.100.50").ctx, next);
+			await dry(httpContext("198.51.100.50").ctx, next);
+			expect(next).toHaveBeenCalledTimes(3);
+		}
+	});
+
+	it("reaches the application's emitter through the provider", async () => {
+		const { emitter, events } = recordingEmitter();
+		const bindings = new Map<unknown, () => unknown>();
+		const provider = new BlackholeProvider({
+			container: {
+				singleton(token, factory) {
+					bindings.set(token, factory);
+				},
+				has: (token) => token === "emitter",
+				resolve: async (token) => (token === "emitter" ? emitter : undefined),
+			},
+			config: {
+				get<T>(): T | undefined {
+					return undefined;
+				},
+			},
+		});
+		provider.register();
+		const manager = bindings.get(BLACKHOLE_LIMITER_KEY)?.();
+		if (!(manager instanceof LimiterManager)) {
+			throw new Error("the provider bound no limiter manager");
+		}
+		// A limiter handed out before boot reports as well.
+		const early = manager.use({ requests: 1, duration: 60 });
+		await provider.boot();
+		try {
+			await early.consume("early");
+			await expect(early.consume("early")).rejects.toBeInstanceOf(
+				ThrottleException,
+			);
+			expect(events.map(({ key }) => key)).toEqual(["early"]);
+		} finally {
+			provider.shutdown();
+		}
 	});
 });
 

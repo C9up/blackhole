@@ -1687,6 +1687,8 @@ export {
 	type LimiterConfig,
 	type LimiterDatabase,
 	type LimiterDatabaseSource,
+	type LimiterEmitter,
+	type LimiterExceededEvent,
 	type LimiterHttpContext,
 	LimiterManager,
 	type LimiterOptions,

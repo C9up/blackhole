@@ -2,6 +2,7 @@
 name = "blackhole-engine-napi"
 version = "0.1.9"
 edition = "2021"
+license = "MIT"
 description = "NAPI bindings for the Blackhole security filter"
 
 [lib]

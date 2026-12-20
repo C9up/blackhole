@@ -195,7 +195,7 @@ async function resolveBlackhole(ctx: ReamContext): Promise<Blackhole> {
  * Requests the server-tier middleware already guarded, so the router-tier one
  * runs only what is left — and the limiter counts each request once.
  */
-const guardedByServer = new WeakSet<object>();
+const guardedByServer = new WeakMap<object, Blackhole>();
 
 /**
  * The guard phase on a Ream context: the rate limit (the distributed store in
@@ -409,16 +409,19 @@ export async function blackholeServerMiddleware(
 		? ["shield"]
 		: ["rateLimit", "shield"];
 	if (await guard(ctx, bh, checks)) return;
-	guardedByServer.add(ctx);
+	guardedByServer.set(ctx, bh);
 	await next();
 }
 
 export async function blackholeMiddleware(ctx: ReamContext, next: ReamNext) {
-	const bh = await resolveBlackhole(ctx);
+	// The instance the server tier resolved for this very request, when it ran:
+	// asking the container again returned the same one.
+	const guardedWith = guardedByServer.get(ctx);
+	const bh = guardedWith ?? (await resolveBlackhole(ctx));
 
 	// Alone, this middleware runs every check. After the server-tier one, only
 	// what that one left: CSRF, and the rate limit when it is keyed per request.
-	const afterServer = guardedByServer.has(ctx);
+	const afterServer = guardedWith !== undefined;
 	const countHere = !afterServer || bh.rateLimitKeyedByRequest();
 	if (!afterServer) {
 		if (await guard(ctx, bh, ["rateLimit", "shield"])) return;

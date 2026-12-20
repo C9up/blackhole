@@ -50,6 +50,7 @@ import {
 	E_BLACKHOLE_UNKNOWN_OPTION,
 	E_BLACKHOLE_WEAK_SECRET,
 } from "./errors.js";
+import { isShieldClear } from "./shieldClear.js";
 import {
 	hasFunctions,
 	loadNativeBinary,
@@ -63,6 +64,8 @@ import { inProduction } from "./vendor/nodeEnv.js";
  * parameter pollution), or CSRF (Origin and token).
  */
 export type EngineCheck = "rateLimit" | "shield" | "csrf";
+
+const ALL_CHECKS: readonly EngineCheck[] = ["rateLimit", "shield", "csrf"];
 
 /** Rate-limit numbers the engine reports for `X-RateLimit-*` headers. */
 export interface RateLimitMeta {
@@ -1545,6 +1548,8 @@ export function createBlackhole(options: BlackholeOptions = {}): Blackhole {
 			),
 	);
 
+	const shieldActive =
+		(options.pathTraversal ?? true) || (options.paramPollution ?? true);
 	const baseHeaders = computeSecurityHeaders(options);
 	// The CSP may live under either the enforcing or the Report-Only header key.
 	const cspHeaderName = baseHeaders["content-security-policy-report-only"]
@@ -1562,7 +1567,30 @@ export function createBlackhole(options: BlackholeOptions = {}): Blackhole {
 
 	return {
 		check(req) {
-			const headersJson = JSON.stringify(req.headers);
+			// Only what the engine still has to decide crosses over: a counter
+			// it does not keep (no limiter, or a store in JS) and a shield that
+			// provably finds nothing are not asked, and the headers it reads for
+			// CSRF alone are not serialised for a request that skips CSRF.
+			const asked = req.checks ?? ALL_CHECKS;
+			const wanted: EngineCheck[] = [];
+			let csrf = false;
+			for (const name of asked) {
+				if (name === "csrf") {
+					csrf = true;
+					wanted.push(name);
+				} else if (name === "rateLimit") {
+					if (useRustLimiter) wanted.push(name);
+				} else if (name === "shield") {
+					if (shieldActive && !isShieldClear(req.path, req.query)) {
+						wanted.push(name);
+					}
+				} else {
+					// Not one of ours: the engine refuses it by name.
+					wanted.push(name);
+				}
+			}
+			if (wanted.length === 0) return { allowed: true, csrfEnforced: false };
+			const headersJson = csrf ? JSON.stringify(req.headers) : "{}";
 			return callEngine(() =>
 				filter.check(
 					req.method,
@@ -1572,7 +1600,7 @@ export function createBlackhole(options: BlackholeOptions = {}): Blackhole {
 					req.body ?? "",
 					req.remoteAddr ?? "",
 					req.protocol,
-					req.checks,
+					wanted,
 					req.host,
 					req.csrfBinding,
 				),

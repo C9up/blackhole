@@ -73,6 +73,8 @@ function contextOf(req: CoreRequest): BlackholeContext {
  * duplicate of the FIRST parameter (`?role=user&role=admin`) was never seen.
  */
 export function queryOf(url: string): string {
+	// A search string starts at a `?`: without one there is none to parse.
+	if (!url.includes("?")) return "";
 	try {
 		return new URL(url, "http://localhost").search.replace(/^\?/, "");
 	} catch {

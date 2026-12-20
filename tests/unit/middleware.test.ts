@@ -12,6 +12,7 @@ const hosted = withExceptionHandler(blackholeMiddleware);
 
 import BlackholeMiddleware, {
 	blackholeMiddleware,
+	blackholeServerMiddleware,
 	type ReamContext,
 } from "../../src/middleware.js";
 import { withExceptionHandler } from "./support/ream.js";
@@ -348,5 +349,42 @@ describe("blackhole > middleware default export (Ream lazy resolver)", () => {
 		expect(typeof BlackholeMiddleware).toBe("function");
 		const instance = new BlackholeMiddleware();
 		expect(typeof instance.handle).toBe("function");
+	});
+});
+
+describe("blackhole > the two tiers on one request", () => {
+	it("resolve the Blackhole instance once and apply the same protection", async () => {
+		const { ctx, spy } = makeReamContext({});
+		let resolutions = 0;
+		ctx.containerResolver = {
+			async make(token) {
+				resolutions++;
+				if (token === BLACKHOLE_KEY) return bh;
+				throw new Error(`No binding for ${String(token)}`);
+			},
+		};
+		let reached = false;
+		await blackholeServerMiddleware(ctx, async () => {
+			await blackholeMiddleware(ctx, async () => {
+				reached = true;
+			});
+		});
+		expect(reached).toBe(true);
+		expect(resolutions).toBe(1);
+		expect(spy.header?.["x-content-type-options"]).toBe("nosniff");
+	});
+
+	it("a router-tier run alone still resolves it", async () => {
+		const { ctx } = makeReamContext({});
+		let resolutions = 0;
+		const make = ctx.containerResolver?.make.bind(ctx.containerResolver);
+		ctx.containerResolver = {
+			async make(token) {
+				resolutions++;
+				return make?.(token);
+			},
+		};
+		await blackholeMiddleware(ctx, async () => {});
+		expect(resolutions).toBe(1);
 	});
 });

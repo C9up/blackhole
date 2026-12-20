@@ -1,6 +1,6 @@
 {
   "name": "@c9up/blackhole-darwin-arm64",
-  "version": "0.1.32",
+  "version": "0.1.33",
   "description": "The darwin-arm64 native engine of @c9up/blackhole, installed by it as an optional dependency.",
   "os": [
     "darwin"

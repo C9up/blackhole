@@ -1,6 +1,6 @@
 {
   "name": "@c9up/blackhole-linux-arm64-gnu",
-  "version": "0.1.32",
+  "version": "0.1.33",
   "description": "The linux-arm64-gnu native engine of @c9up/blackhole, installed by it as an optional dependency.",
   "os": [
     "linux"

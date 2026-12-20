@@ -1,6 +1,6 @@
 {
   "name": "@c9up/blackhole-win32-x64-msvc",
-  "version": "0.1.32",
+  "version": "0.1.33",
   "description": "The win32-x64-msvc native engine of @c9up/blackhole, installed by it as an optional dependency.",
   "os": [
     "win32"

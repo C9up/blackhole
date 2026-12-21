@@ -255,8 +255,7 @@ function isLimiterRedisClient(value: unknown): value is LimiterRedisClient {
 }
 
 export type LimiterRedisSource =
-	| LimiterRedisClient
-	| (() => LimiterRedisClient | Promise<LimiterRedisClient>);
+	LimiterRedisClient | (() => LimiterRedisClient | Promise<LimiterRedisClient>);
 
 /**
  * Counts in Redis, shared by every process.
@@ -449,8 +448,7 @@ export interface LimiterDatabase {
 }
 
 export type LimiterDatabaseSource =
-	| LimiterDatabase
-	| (() => LimiterDatabase | Promise<LimiterDatabase>);
+	LimiterDatabase | (() => LimiterDatabase | Promise<LimiterDatabase>);
 
 type SqlDialect = "postgres" | "mysql" | "sqlite";
 

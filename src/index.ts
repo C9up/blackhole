@@ -1043,12 +1043,7 @@ export interface RateLimitDecision {
 
 /** The attributes an untrusted HTML fragment may keep when opted into. */
 export type XssOptInAttribute =
-	| "id"
-	| "is"
-	| "slot"
-	| "part"
-	| "data-*"
-	| "class";
+	"id" | "is" | "slot" | "part" | "data-*" | "class";
 
 /** XSS response sanitization, in its object form. */
 export interface XssConfig {

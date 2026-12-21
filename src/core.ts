@@ -155,9 +155,7 @@ export type CsrfOutcome = RejectOutcome | CsrfPass;
 
 /** Result of the request phase; the adapter applies it to its response/request. */
 export type RequestOutcome =
-	| RejectOutcome
-	| PreflightOutcome
-	| (CsrfPass & Omit<GuardPass, "kind">);
+	RejectOutcome | PreflightOutcome | (CsrfPass & Omit<GuardPass, "kind">);
 
 /**
  * Build `X-RateLimit-*` headers from a rate-limit outcome. `X-RateLimit-Reset`

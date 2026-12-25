@@ -34,14 +34,18 @@ function notFound(id: string): Error {
 /** Load blackhole with `require` running `load` for every module it asks for. */
 async function withRequire(
 	load: (id: string) => unknown,
-	host: { platform: string; arch: string } = HOST,
+	host: { platform: string; arch: string; node?: string } = HOST,
 ) {
 	vi.resetModules();
-	vi.doMock("node:process", async (importOriginal) => ({
-		...(await importOriginal<typeof import("node:process")>()),
-		platform: host.platform,
-		arch: host.arch,
-	}));
+	vi.doMock("node:process", async (importOriginal) => {
+		const original = await importOriginal<typeof import("node:process")>();
+		return {
+			...original,
+			platform: host.platform,
+			arch: host.arch,
+			versions: { ...original.versions, node: host.node ?? "24.0.0" },
+		};
+	});
 	vi.doMock("node:module", async (importOriginal) => ({
 		...(await importOriginal<typeof import("node:module")>()),
 		createRequire: () => load,
@@ -111,6 +115,22 @@ describe("blackhole > the engine comes from the local build or the platform pack
 		// The load error travels as the cause, not in the message.
 		expect(refusal).toMatchObject({ cause: { code: "MODULE_NOT_FOUND" } });
 		expect(String(refusal)).not.toContain("Cannot find module");
+	});
+
+	it("asks for a newer Node, not for the package, when this one is too old", async () => {
+		const blackhole = await withRequire(
+			(id) => {
+				throw notFound(id);
+			},
+			{ ...HOST, node: "22.24.0" },
+		);
+
+		const refusal = refusalOf(blackhole);
+
+		expect(String(refusal)).toContain(
+			"Fix: Node 22.24.0 detected: the native binaries require Node 24 or later",
+		);
+		expect(String(refusal)).not.toMatch(/install @c9up/i);
 	});
 
 	it("reports a local build that fails to load, instead of falling back to the package", async () => {

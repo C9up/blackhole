@@ -22,7 +22,7 @@
 
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { arch, platform } from "node:process";
+import { arch, platform, versions } from "node:process";
 import { fileURLToPath } from "node:url";
 
 /** Node's `platform-arch` → the suffix napi-rs builds under. */
@@ -80,6 +80,23 @@ export function muslHint(): string {
 	return platform === "linux"
 		? " On Alpine/musl, the gnu binary will not load — build the musl target."
 		: "";
+}
+
+/** The oldest Node major the platform packages accept, their `engines.node`. */
+const MIN_NODE_MAJOR = 24;
+
+/**
+ * What to do when this Node is too old for the platform packages, or
+ * `undefined` when it is recent enough.
+ *
+ * They are optional dependencies with an `engines` range: on an older Node the
+ * package manager skips them without a word, and asking for another install
+ * sends the reader round in circles. The Node version is the thing to fix.
+ */
+export function outdatedNodeFix(): string | undefined {
+	return Number.parseInt(versions.node, 10) < MIN_NODE_MAJOR
+		? `Node ${versions.node} detected: the native binaries require Node ${MIN_NODE_MAJOR} or later, and the package manager silently skips them on an older one. Upgrade Node, then reinstall the dependencies.`
+		: undefined;
 }
 
 /**

@@ -138,7 +138,7 @@ function stubDiagnostics(): string[] {
 		experimentalDecorators: true,
 		types: ["node"],
 		typeRoots: [join(pkgRoot, "node_modules", "@types")],
-		paths: { "#start/env": [envFile] },
+		paths: { "#start/env.js": [envFile] },
 	};
 	const host = ts.createCompilerHost(options);
 	const fileExists = host.fileExists.bind(host);

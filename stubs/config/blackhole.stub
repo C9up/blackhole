@@ -2,7 +2,7 @@
 to: config/blackhole.ts
 ---
 import { defineConfig } from '@c9up/blackhole'
-import env from '#start/env'
+import env from '#start/env.js'
 
 export default defineConfig({
   // Signs the CSRF double-submit token. Required while `csrf` is on.

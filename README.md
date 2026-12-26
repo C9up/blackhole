@@ -235,7 +235,7 @@ instances each allow the limit. Name a store and the count is shared:
 ```ts
 // config/blackhole.ts
 import { defineConfig, stores } from '@c9up/blackhole'
-import env from '#start/env'
+import env from '#start/env.js'
 
 export default defineConfig({
   rateLimit: {

@@ -3,10 +3,13 @@
  * nothing left to decide, and exactly what it decides otherwise. The verdicts
  * are the engine's own either way.
  */
-import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createBlackhole } from "../../src/index.js";
 import { isShieldClear } from "../../src/shieldClear.js";
+import {
+	hasFunctions,
+	loadNativeBinary,
+} from "../../src/vendor/nativeBinary.js";
 
 interface NativeEngine {
 	check(...args: unknown[]): unknown;
@@ -18,8 +21,13 @@ interface NativeModule {
 	};
 }
 
-const load = createRequire(import.meta.url);
-const native: NativeModule = load("../../index.linux-x64-gnu.node");
+// The binary of the platform the tests run on: the same instance `src` loads,
+// so a spy on its prototype sees the calls `createBlackhole` makes.
+const attempt = loadNativeBinary((value): value is NativeModule =>
+	hasFunctions(value, ["Blackhole"]),
+);
+if (!attempt.loaded) throw new Error("the engine binary is not built");
+const native = attempt.binary;
 
 afterEach(() => {
 	vi.restoreAllMocks();

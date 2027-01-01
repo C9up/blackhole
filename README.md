@@ -48,6 +48,18 @@ middleware. When the application has a session config (`config/session.ts`)
 and blackhole runs first, every request is refused with
 `E_BLACKHOLE_SESSION_NOT_READY` rather than given a token bound to nothing.
 
+**AdonisJS** — the same provider, config and two middlewares:
+
+```bash
+node ace configure @c9up/blackhole
+```
+
+It writes `config/blackhole.ts`, adds the provider to `adonisrc.ts` and both
+middlewares to `start/kernel.ts`. Run it after `@adonisjs/session` is
+configured, and remove `@adonisjs/shield`: two CSRF checks would refuse each
+other's tokens. Edge templates get `csrfField()`, `csrfMeta()`, `csrfToken` and
+`cspNonce`, as with shield.
+
 **Express / Fastify** — standalone adapters:
 
 ```ts
@@ -71,7 +83,7 @@ On by default (`csrf: true` in the generated config). A `POST`, `PUT`,
 - an `Origin` (or, without one, a `Referer`) from the host the request was
   addressed to — or from `trustedOrigins`. The host and the scheme come from the
   framework's trust-proxy resolution (`request.host()` / `request.protocol()` on
-  Ream, `req.hostname` / `req.protocol` on Express, `request.host` on Fastify,
+  Ream and AdonisJS, `req.hostname` / `req.protocol` on Express, `request.host` on Fastify,
   the `host` / `protocol` options on Hono). An empty `Origin` counts as absent.
 - a token: the `XSRF-TOKEN` cookie echoed in `X-XSRF-TOKEN` / `X-CSRF-TOKEN`,
   or the `_csrf` form field. Tokens are HMAC-signed with `secret` (your
@@ -209,7 +221,7 @@ user input.
 sends, one that opens like a document (`<!doctype html>`) included — that
 prefix is written by whoever wrote the content. A page the application renders
 itself is left alone only when the handler marks the response: `trustedHtml`
-set to `true` in `ctx.store` (Ream), `res.locals` (Express), on the reply
+set to `true` in `ctx.store` (Ream and AdonisJS), `res.locals` (Express), on the reply
 (Fastify) or with `c.set` (Hono). A page rendered by `@c9up/aurora` (0.1.52 or
 later) or `@c9up/inker` (0.1.24 or later) is marked by the renderer. It is off
 by default: the application's

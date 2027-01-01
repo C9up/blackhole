@@ -32,6 +32,9 @@ interface BlackholeContainer {
 	/** Whether `token` is bound: with `resolve`, how the app's emitter is found. */
 	has?(token: unknown): boolean;
 	resolve?(token: unknown): Promise<unknown>;
+	/** The same two, under the names AdonisJS gives them. */
+	hasBinding?(token: string): boolean;
+	make?(token: string): Promise<unknown>;
 }
 
 interface BlackholeConfigStore {
@@ -171,10 +174,13 @@ export default class BlackholeProvider {
 	 */
 	async boot() {
 		const { container } = this.app;
-		if (!container.has?.("emitter") || container.resolve === undefined) {
-			return;
-		}
-		const emitter = await container.resolve("emitter");
+		const bound =
+			container.has?.("emitter") ?? container.hasBinding?.("emitter") ?? false;
+		if (!bound) return;
+		const emitter =
+			container.resolve === undefined
+				? await container.make?.("emitter")
+				: await container.resolve("emitter");
 		if (isLimiterEmitter(emitter)) this.#emitter = emitter;
 	}
 

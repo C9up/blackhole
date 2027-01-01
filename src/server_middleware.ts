@@ -1,5 +1,5 @@
 /**
- * Blackhole's server-tier middleware — Ream adapter.
+ * Blackhole's server-tier middleware — Ream and AdonisJS adapter.
  *
  * Runs where every request passes, before route matching decides anything:
  * the rate limit, the shield (path traversal, parameter pollution), CORS and
@@ -26,6 +26,7 @@ export default class BlackholeServerMiddleware {
 	 * The shield alone, run by Ream's native server before JavaScript when this
 	 * middleware is the first of `server.use()`. The refusals are the ones
 	 * `handle()` gives, and what is let through still goes through `handle()`.
+	 * A host that does not know this hook (AdonisJS) runs `handle()` alone.
 	 */
 	static async native(
 		container: ContainerResolver,

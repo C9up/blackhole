@@ -185,7 +185,7 @@ describe("blackhole > blackholeMiddleware (Ream)", () => {
 			contentTypeOut: "text/html; charset=utf-8",
 		});
 		await blackholeMiddleware(ctx, () => {
-			ctx.store.set("trustedHtml", true);
+			ctx.store?.set("trustedHtml", true);
 		});
 		expect(ctx.response.getBody()).toBe(document);
 	});
@@ -196,7 +196,7 @@ describe("blackhole > blackholeMiddleware (Ream)", () => {
 			contentTypeOut: "text/html",
 		});
 		await blackholeMiddleware(ctx, () => {
-			ctx.store.set("trustedHtml", "true");
+			ctx.store?.set("trustedHtml", "true");
 		});
 		expect(ctx.response.getBody()).not.toMatch(/<script/i);
 	});

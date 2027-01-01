@@ -1,5 +1,6 @@
 /**
- * `ream configure @c9up/blackhole` — wire the security filter in one command.
+ * `ream configure @c9up/blackhole`, or `node ace configure @c9up/blackhole` —
+ * wire the security filter in one command.
  *
  * Registering the provider is not enough, and that is the trap: the provider
  * binds the instance into the container, and the middleware is what actually
@@ -33,7 +34,54 @@ interface Codemods {
 	): Promise<{ path: string; contents: string }>;
 }
 
-export async function configure(codemods: Codemods): Promise<void> {
+/** What AdonisJS's `command.createCodemods()` answers, as far as it is used. */
+interface AdonisCodemods {
+	updateRcFile(
+		update: (rcFile: { addProvider(path: string): unknown }) => void,
+	): Promise<void>;
+	registerMiddleware(
+		stack: "server" | "router",
+		middleware: { path: string; position?: "before" | "after" }[],
+	): Promise<void>;
+	makeUsingStub(
+		stubsRoot: string,
+		stubPath: string,
+		state: Record<string, unknown>,
+	): Promise<unknown>;
+}
+
+/** The command AdonisJS hands a configure hook. */
+interface AdonisConfigureCommand {
+	createCodemods(): Promise<AdonisCodemods>;
+}
+
+/** Ream's command carries the codemods themselves, AdonisJS's only makes them. */
+function carriesCodemods(
+	command: Codemods | AdonisConfigureCommand,
+): command is Codemods {
+	return "addProvider" in command;
+}
+
+/** The same wiring as below, in the order explained there. */
+async function configureAdonis(command: AdonisConfigureCommand): Promise<void> {
+	const codemods = await command.createCodemods();
+	await codemods.makeUsingStub(stubsRoot, "config/blackhole_adonisjs.stub", {});
+	await codemods.updateRcFile((rcFile) => {
+		rcFile.addProvider("@c9up/blackhole/provider");
+	});
+	await codemods.registerMiddleware("server", [
+		{ path: "@c9up/blackhole/server_middleware" },
+	]);
+	await codemods.registerMiddleware("router", [
+		{ path: "@c9up/blackhole/middleware" },
+	]);
+}
+
+export async function configure(
+	command: Codemods | AdonisConfigureCommand,
+): Promise<void> {
+	if (!carriesCodemods(command)) return configureAdonis(command);
+	const codemods = command;
 	await codemods.addProvider("@c9up/blackhole/provider");
 
 	// Two halves. The server tier sees every request, a 404 included: rate

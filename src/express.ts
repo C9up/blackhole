@@ -14,6 +14,7 @@ import {
 	appendVaryValue,
 	type CoreRequest,
 	csrfBodyString,
+	flattenHeaders,
 	rawPathOf,
 	runRequestPhase,
 	runResponsePhase,
@@ -71,18 +72,6 @@ interface ExpressResponse {
 }
 
 type ExpressNext = (err?: unknown) => void;
-
-/** Flatten Express's `string | string[]` headers to a plain record. */
-function flattenHeaders(
-	headers: Record<string, string | string[] | undefined>,
-): Record<string, string> {
-	const out: Record<string, string> = {};
-	for (const [key, value] of Object.entries(headers)) {
-		if (Array.isArray(value)) out[key] = value.join(", ");
-		else if (typeof value === "string") out[key] = value;
-	}
-	return out;
-}
 
 /**
  * `host[:port]` the way Express resolved it under its `trust proxy` setting.

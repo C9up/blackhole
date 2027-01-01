@@ -4,7 +4,7 @@
  */
 import { BLACKHOLE_KEY } from "../../../src/BlackholeProvider.js";
 import type { Blackhole } from "../../../src/index.js";
-import type { ReamContext } from "../../../src/middleware.js";
+import type { ReamContext, RequestStore } from "../../../src/middleware.js";
 
 /**
  * A session that keeps what is put in it, and records flashes. Like the host's,
@@ -76,7 +76,7 @@ export interface ReamOptions {
 
 /** The context, and what the middleware did to it. */
 export function reamContext(options: ReamOptions): {
-	ctx: ReamContext;
+	ctx: ReamContext & { store: RequestStore };
 	spy: ReamSpy;
 } {
 	const spy: ReamSpy = {
@@ -129,6 +129,7 @@ export function reamContext(options: ReamOptions): {
 	};
 	const path = options.path ?? "/";
 	const ctx: ReamContext & {
+		store: RequestStore;
 		session?: FakeSession;
 		i18n?: ReamOptions["i18n"];
 	} = {

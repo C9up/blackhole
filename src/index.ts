@@ -1022,10 +1022,12 @@ export interface CsrfConfig {
 	cookieOptions?: CsrfCookieConfig;
 }
 
-// Re-export the config helper so the documented `import { defineConfig } from
-// '@c9up/blackhole'` resolves (it was previously reachable only via the
-// '@c9up/blackhole/config' subpath).
+// Reachable from the root too: `defineConfig` because `config/blackhole.ts`
+// imports it from there, `configure` because that is where `node ace
+// configure` looks for it (Ream reads the `/configure` subpath).
 export { type BlackholeConfig, defineConfig } from "./config.js";
+export { configure } from "./configure.js";
+export { stubsRoot } from "./stubs.js";
 
 /**
  * Distributed counter backing rate limiting. Provide one (e.g. Redis-backed) so

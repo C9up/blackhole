@@ -1,5 +1,8 @@
 /**
- * Blackhole middleware — Ream adapter.
+ * Blackhole middleware — Ream and AdonisJS adapter.
+ *
+ * Both hand a middleware the same `HttpContext`, a few members apart; each is
+ * read by the shape that is there, and neither framework is imported.
  *
  * Resolves the `Blackhole` instance from the IoC container (registered by
  * `BlackholeProvider` from `config/blackhole.ts`). No inline config —
@@ -25,6 +28,8 @@ import {
 	type CoreRequest,
 	type CsrfOutcomeCookie,
 	csrfBodyString,
+	flattenHeaders,
+	rawPathOf,
 	runCsrfPhase,
 	runGuardPhase,
 	runResponsePhase,
@@ -50,10 +55,17 @@ export interface ContainerResolver {
 	make(token: string): Promise<unknown>;
 }
 
+/** The per-request store (Ream's `ctx.store`). */
+export interface RequestStore {
+	set(key: string, value: unknown): unknown;
+	get?(key: string): unknown;
+}
+
 /**
- * Structural subset of Ream's `HttpContext` that the adapter needs. Kept
- * narrow + permissive (readonly headers, broad return types) so the real
- * `HttpContext` class satisfies this shape without further casting.
+ * Structural subset of the `HttpContext` of Ream, and of AdonisJS, that the
+ * adapter needs. Kept narrow + permissive (readonly headers, broad return
+ * types) so the real classes satisfy this shape without further casting. What
+ * only one of the two has is optional.
  *
  * The Blackhole instance is resolved from `ctx.containerResolver` (Ream's
  * per-request IoC resolver), NOT by importing the app singleton — that keeps
@@ -79,9 +91,16 @@ export interface ReamContext {
 		 */
 		intended?(): string;
 		url(full?: boolean): string;
-		path(): string;
+		/** The path as the client sent it. Absent on AdonisJS. */
+		path?(): string;
+		/**
+		 * Node's request (AdonisJS's `request.request`), whose `url` is the target
+		 * as the client sent it. Read where there is no `path()`: `url()` is
+		 * decoded there, which hides what the path-traversal check looks for.
+		 */
+		request?: { url?: string };
 		header(name: string): string | undefined;
-		headers(): Readonly<Record<string, string>>;
+		headers(): Readonly<Record<string, string | string[] | undefined>>;
 		body(): unknown;
 		ip(): string;
 		/** `http` / `https`, trusted-proxy aware (Ream's `request.protocol()`). */
@@ -105,14 +124,15 @@ export interface ReamContext {
 	 * Per-request store — the CSRF token is published here for templating
 	 * (inker `csrfField()`), and `trustedHtml: true` read back: the response's
 	 * HTML is the application's own page, which the `xss` pass leaves alone.
+	 * AdonisJS has none: the middleware gives the context one.
 	 */
-	store: { set(key: string, value: unknown): void; get?(key: string): unknown };
+	store?: RequestStore;
 	response: {
 		/** CSP nonce for this request (Adonis idiom: `response.nonce`). Seeded by the middleware when CSP uses `@nonce`. */
 		nonce?: string;
 		status(code: number): unknown;
 		json(data: unknown): void;
-		send(data: unknown): void;
+		send(data: unknown, generateEtag?: boolean): void;
 		header(name: string, value: string): unknown;
 		cookie(
 			name: string,
@@ -130,9 +150,17 @@ export interface ReamContext {
 			value: string,
 			options?: Record<string, unknown>,
 		): unknown;
-		getBody(): string;
-		getHeader(name: string): string | undefined;
-		setBody(body: string): void;
+		/** The body as it stands: serialised on Ream, the value sent on AdonisJS. */
+		getBody(): unknown;
+		getHeader(name: string): string | string[] | number | undefined;
+		/** Replaces the serialised body. Absent on AdonisJS. */
+		setBody?(body: string): void;
+		/** What AdonisJS will write: the value, its ETag switch, the JSONP callback. */
+		content?: readonly [
+			body: unknown,
+			generateEtag: boolean,
+			jsonpCallback?: string,
+		];
 	};
 }
 
@@ -145,6 +173,25 @@ function isBlackhole(value: unknown): value is Blackhole {
 		"check" in value &&
 		typeof value.check === "function"
 	);
+}
+
+/** The contexts that came without a store of their own. */
+const storeless = new WeakSet<object>();
+
+/** The request's store; a context that has none (AdonisJS) is given one. */
+function storeOf(ctx: ReamContext): RequestStore {
+	if (ctx.store === undefined) {
+		ctx.store = new Map<string, unknown>();
+		storeless.add(ctx);
+	}
+	return ctx.store;
+}
+
+/** A response header as one string, `""` when it is not set. */
+function responseHeader(ctx: ReamContext, name: string): string {
+	const value = ctx.response.getHeader(name);
+	if (value === undefined) return "";
+	return Array.isArray(value) ? value.join(", ") : String(value);
 }
 
 /**
@@ -169,12 +216,12 @@ function applySecurityHeaders(
 	for (const [name, value] of Object.entries(headers)) {
 		ctx.response.header(name, value);
 	}
-	ctx.store.set("securityHeaders", headers);
+	storeOf(ctx).set("securityHeaders", headers);
 }
 
 /** Append `value` to the context's `Vary` header (dedup, via the shared helper). */
 function appendVary(ctx: ReamContext, value: string): void {
-	const next = appendVaryValue(ctx.response.getHeader("vary") ?? "", value);
+	const next = appendVaryValue(responseHeader(ctx, "vary"), value);
 	ctx.response.header("vary", next);
 }
 
@@ -318,6 +365,49 @@ function csrfSessionOf(ctx: ReamContext): CsrfSession | undefined {
 	};
 }
 
+/** Add `locals` to the request's view (`ctx.view`), when the host has one. */
+function shareWithView(ctx: ReamContext, locals: Record<string, unknown>) {
+	const view: unknown = Reflect.get(Object(ctx), "view");
+	const share: unknown = Reflect.get(Object(view), "share");
+	if (typeof share === "function") Reflect.apply(share, view, [locals]);
+}
+
+/**
+ * Markup a template prints as it is: wrapped by the template's own
+ * `html.safe` (Edge), found on the state a helper is called on.
+ */
+function safeMarkup(state: unknown, markup: string): unknown {
+	const html: unknown = Reflect.get(Object(state), "html");
+	const safe: unknown = Reflect.get(Object(html), "safe");
+	return typeof safe === "function"
+		? Reflect.apply(safe, html, [markup])
+		: markup;
+}
+
+/**
+ * `csrfToken`, `csrfField()` and `csrfMeta()` in the templates, as AdonisJS's
+ * shield shares them. Only for a host without a request store: with one
+ * (Ream), the view layer has its own helpers and reads the token there.
+ */
+function shareCsrfHelpers(ctx: ReamContext, csrfToken: string): void {
+	if (!storeless.has(ctx)) return;
+	shareWithView(ctx, {
+		csrfToken,
+		csrfField(this: unknown) {
+			return safeMarkup(
+				this,
+				`<input type="hidden" name="_csrf" value="${csrfToken}">`,
+			);
+		},
+		csrfMeta(this: unknown) {
+			return safeMarkup(
+				this,
+				`<meta name="csrf-token" content="${csrfToken}">`,
+			);
+		},
+	});
+}
+
 /**
  * Hand the request its CSRF token: `request.csrfToken`, the store (for
  * templating), and the readable cookie when one is to be set.
@@ -328,7 +418,8 @@ function seedCsrfToken(
 	cookie: CsrfOutcomeCookie | undefined,
 ): void {
 	ctx.request.csrfToken = token;
-	ctx.store.set("csrfToken", token);
+	storeOf(ctx).set("csrfToken", token);
+	shareCsrfHelpers(ctx, token);
 	if (cookie === undefined) return;
 	// plainCookie: the XSRF token is already HMAC-signed by blackhole; the
 	// browser must read the raw value for the double-submit check, so it must
@@ -366,8 +457,19 @@ function rotateCsrfSecret(
 	);
 }
 
+/** The path and the full target of the request, as the client sent them. */
+function targetOf(request: ReamContext["request"]): {
+	path: string;
+	url: string;
+} {
+	const url = request.url(true);
+	if (request.path !== undefined) return { path: request.path(), url };
+	const sent = request.request?.url ?? url;
+	return { path: rawPathOf(sent), url: sent };
+}
+
 /**
- * The engine's view of a Ream request. `csrf` carries what only the CSRF check
+ * The engine's view of the request. `csrf` carries what only the CSRF check
  * reads — the session binding and the body's `_csrf` field; the guard phase,
  * and a request under `csrf: false`, are described without the body.
  */
@@ -379,10 +481,9 @@ function coreRequest(
 	return {
 		method: ctx.request.method(),
 		wireMethod: ctx.request.intended?.(),
-		path: ctx.request.path(),
-		url: ctx.request.url(true),
-		headers: ctx.request.headers(),
-		// Ream's body parser has already run, so a server-rendered form arrives
+		...targetOf(ctx.request),
+		headers: flattenHeaders(ctx.request.headers()),
+		// The host's body parser has already run, so a server-rendered form arrives
 		// as an object — the raw urlencoded string the engine would scan for
 		// `_csrf` no longer exists. Rebuild the field, as the other adapters do.
 		body: csrf ? csrfBodyString(ctx.request.body()) : undefined,
@@ -392,6 +493,46 @@ function coreRequest(
 		csrfBinding: csrf?.binding,
 		routePattern: ctx.route?.pattern,
 		context: ctx,
+	};
+}
+
+/** The body the response phase works on, and how to put another in its place. */
+interface ResponseText {
+	body: string;
+	contentType: string;
+	replace(body: string): void;
+}
+
+/**
+ * The response's text and its type, as they will go out.
+ *
+ * On AdonisJS the body is still the value the route sent, and the type is
+ * only decided when it is written — so an HTML string has no content type
+ * yet. It is decided here the same way: text that opens with `<` is HTML.
+ * A body that is not text (an object, a buffer, a stream) is not markup to
+ * sanitize, and neither is a JSONP answer, served as a script.
+ */
+function responseTextOf(ctx: ReamContext): ResponseText {
+	const { response } = ctx;
+	const body = response.getBody();
+	const declared = responseHeader(ctx, "content-type");
+	if (response.setBody !== undefined) {
+		return {
+			body: typeof body === "string" ? body : "",
+			contentType: declared,
+			replace: (next) => response.setBody?.(next),
+		};
+	}
+	const [, generateEtag, jsonpCallback] = response.content ?? [];
+	if (typeof body !== "string" || jsonpCallback !== undefined) {
+		return { body: "", contentType: declared, replace() {} };
+	}
+	return {
+		body,
+		contentType:
+			declared ||
+			(body.trimStart().startsWith("<") ? "text/html" : "text/plain"),
+		replace: (next) => response.send(next, generateEtag),
 	};
 }
 
@@ -466,15 +607,11 @@ export async function blackholeMiddleware(ctx: ReamContext, next: ReamNext) {
 	ctx.request.csrfProtected = outcome.csrfProtected;
 	if (outcome.cspNonce) {
 		ctx.response.nonce = outcome.cspNonce;
-		ctx.store.set("cspNonce", outcome.cspNonce);
+		storeOf(ctx).set("cspNonce", outcome.cspNonce);
 		// Share it with the request's view, as AdonisJS's shield does, so a
 		// migrated template writes `<script nonce="{{ cspNonce }}">` — a VALUE,
 		// not a call. A no-op when the app has no template layer.
-		const view = Reflect.get(Object(ctx), "view");
-		const share = Reflect.get(Object(view), "share");
-		if (typeof share === "function") {
-			share.call(view, { cspNonce: outcome.cspNonce });
-		}
+		shareWithView(ctx, { cspNonce: outcome.cspNonce });
 	}
 
 	applySecurityHeaders(ctx, bh, outcome.cspNonce);
@@ -485,12 +622,13 @@ export async function blackholeMiddleware(ctx: ReamContext, next: ReamNext) {
 		rotateCsrfSecret(ctx, bh, session);
 	}
 
+	const sent = responseTextOf(ctx);
 	const { headers, body } = runResponsePhase(bh, {
-		body: ctx.response.getBody(),
-		contentType: ctx.response.getHeader("content-type") ?? "",
+		body: sent.body,
+		contentType: sent.contentType,
 		cspNonce: outcome.cspNonce,
 		target: { request: ctx.request, response: ctx.response },
-		trusted: ctx.store.get?.(TRUSTED_HTML_FLAG) === true,
+		trusted: storeOf(ctx).get?.(TRUSTED_HTML_FLAG) === true,
 	});
 	// Set before the handler ran; added again only where the response lost
 	// one. A route that set its own (a page framed by a partner, a CSP of its
@@ -500,7 +638,7 @@ export async function blackholeMiddleware(ctx: ReamContext, next: ReamNext) {
 			ctx.response.header(name, value);
 		}
 	}
-	if (body !== ctx.response.getBody()) ctx.response.setBody(body);
+	if (body !== sent.body) sent.replace(body);
 }
 
 /**

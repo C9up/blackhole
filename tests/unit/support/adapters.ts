@@ -1,6 +1,6 @@
 /**
  * One request, through each adapter — so a guard is asserted on Ream,
- * Express, Fastify and Hono alike instead of on whichever one a test
+ * AdonisJS, Express, Fastify and Hono alike instead of on whichever one a test
  * happened to pick.
  *
  * Express and Fastify are driven through the structural shapes the adapters
@@ -13,6 +13,7 @@ import { blackholeFastify } from "../../../src/fastify.js";
 import { blackholeHono } from "../../../src/hono.js";
 import { type BlackholeOptions, createBlackhole } from "../../../src/index.js";
 import { blackholeMiddleware } from "../../../src/middleware.js";
+import { adonisContext } from "./adonis.js";
 import { reamContext, withExceptionHandler } from "./ream.js";
 
 export interface AdapterRequest {
@@ -49,9 +50,15 @@ export interface AdapterResult {
 	sentBody?: string;
 }
 
-export type AdapterName = "ream" | "express" | "fastify" | "hono";
+export type AdapterName = "ream" | "adonis" | "express" | "fastify" | "hono";
 
-export const ADAPTERS: AdapterName[] = ["ream", "express", "fastify", "hono"];
+export const ADAPTERS: AdapterName[] = [
+	"ream",
+	"adonis",
+	"express",
+	"fastify",
+	"hono",
+];
 
 function splitTarget(target: string): { path: string; query: string } {
 	const at = target.indexOf("?");
@@ -94,7 +101,48 @@ async function viaReam(
 		headers: built.spy.headers,
 		body: built.spy.json,
 		routeRan,
-		sentBody: built.ctx.response.getBody(),
+		sentBody: String(built.ctx.response.getBody()),
+	};
+}
+
+async function viaAdonis(
+	options: BlackholeOptions,
+	req: AdapterRequest,
+): Promise<AdapterResult> {
+	const { ctx, response } = adonisContext({
+		bh: createBlackhole(options),
+		method: req.method,
+		intended: req.wireMethod,
+		body: req.body,
+		target: req.target,
+		headers: req.headers,
+		protocol: req.protocol,
+		host: req.resolvedHost,
+		route: req.routePattern ? { pattern: req.routePattern } : undefined,
+	});
+	let routeRan = false;
+	await withExceptionHandler(blackholeMiddleware)(ctx, async () => {
+		routeRan = true;
+		for (const [name, value] of Object.entries(req.routeHeaders ?? {})) {
+			response.header(name, value);
+		}
+		if (req.trustHtml) ctx.store?.set("trustedHtml", true);
+		if (req.routeBody !== undefined) {
+			response.header("content-type", "text/html; charset=utf-8");
+			response.send(req.routeBody);
+		}
+	});
+	const headers: Record<string, string> = {};
+	for (const [name, value] of Object.entries(response.headers)) {
+		headers[name] = String(value);
+	}
+	const body = response.getBody();
+	return {
+		status: response.statusCode,
+		headers,
+		body,
+		routeRan,
+		sentBody: typeof body === "string" ? body : undefined,
 	};
 }
 
@@ -309,6 +357,8 @@ export function viaAdapter(
 	switch (adapter) {
 		case "ream":
 			return viaReam(options, req);
+		case "adonis":
+			return viaAdonis(options, req);
 		case "express":
 			return viaExpress(options, req);
 		case "fastify":

@@ -15,6 +15,7 @@ import {
 	appendVaryValue,
 	type CoreRequest,
 	csrfBodyString,
+	flattenHeaders,
 	rawPathOf,
 	runRequestPhase,
 	runResponsePhase,
@@ -77,17 +78,6 @@ interface FastifyInstance {
 			payload: unknown,
 		) => Promise<unknown>,
 	): unknown;
-}
-
-function flattenHeaders(
-	headers: Record<string, string | string[] | undefined>,
-): Record<string, string> {
-	const out: Record<string, string> = {};
-	for (const [key, value] of Object.entries(headers)) {
-		if (Array.isArray(value)) out[key] = value.join(", ");
-		else if (typeof value === "string") out[key] = value;
-	}
-	return out;
 }
 
 function appendVary(reply: FastifyReply, value: string): void {

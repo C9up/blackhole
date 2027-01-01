@@ -97,6 +97,32 @@ export function rawPathOf(target: string): string {
 	return absolute ? path.slice(absolute[0].length) || "/" : path;
 }
 
+function isFlat(
+	headers: Readonly<Record<string, string | string[] | undefined>>,
+): headers is Readonly<Record<string, string>> {
+	for (const name in headers) {
+		if (typeof headers[name] !== "string") return false;
+	}
+	return true;
+}
+
+/**
+ * Request headers as one string per name, as the engine takes them. A host
+ * that hands over Node's own record has arrays in it (`set-cookie`, which a
+ * client is free to send). Headers already flat come back as they are.
+ */
+export function flattenHeaders(
+	headers: Readonly<Record<string, string | string[] | undefined>>,
+): Readonly<Record<string, string>> {
+	if (isFlat(headers)) return headers;
+	const out: Record<string, string> = {};
+	for (const [name, value] of Object.entries(headers)) {
+		if (Array.isArray(value)) out[name] = value.join(", ");
+		else if (typeof value === "string") out[name] = value;
+	}
+	return out;
+}
+
 /** A refusal: the adapter answers with it and stops. */
 export interface RejectOutcome {
 	kind: "reject";

@@ -73,13 +73,12 @@ function contextOf(req: CoreRequest): BlackholeContext {
  * duplicate of the FIRST parameter (`?role=user&role=admin`) was never seen.
  */
 export function queryOf(url: string): string {
-	// A search string starts at a `?`: without one there is none to parse.
-	if (!url.includes("?")) return "";
-	try {
-		return new URL(url, "http://localhost").search.replace(/^\?/, "");
-	} catch {
-		return "";
-	}
+	// Cut, not parsed: `new URL()` refuses some targets a server still routes
+	// (`//?a=1&a=2`), and answering "" for those hid their parameters from the
+	// shield.
+	const [target = ""] = url.split("#", 1);
+	const start = target.indexOf("?");
+	return start === -1 ? "" : target.slice(start + 1);
 }
 
 /**

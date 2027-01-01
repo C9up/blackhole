@@ -2,7 +2,39 @@
 //! attempts. Ported from ream's `ream-http` shield so all request filtering
 //! lives in one place (blackhole).
 
+use crate::Response;
 use std::collections::HashSet;
+
+/// Which of the two checks run.
+#[derive(Debug, Clone, Copy)]
+pub struct Shield {
+    pub path_traversal: bool,
+    pub param_pollution: bool,
+}
+
+impl Shield {
+    /// The refusal of a request for `path` and `query`, if any.
+    pub fn check(self, path: &str, query: &str) -> Option<Response> {
+        if self.path_traversal && contains_traversal(path) {
+            return Some(Response::json(
+                400,
+                r#"{"error":{"code":"E_BLACKHOLE_PATH_TRAVERSAL","message":"Path traversal detected"}}"#,
+            ));
+        }
+        if self.param_pollution {
+            if let Some(key) = first_duplicate_key(query) {
+                let message = serde_json::Value::from(format!("Duplicate parameter: {key}"));
+                return Some(Response::json(
+                    400,
+                    &format!(
+                        r#"{{"error":{{"code":"E_BLACKHOLE_PARAMETER_POLLUTION","message":{message}}}}}"#
+                    ),
+                ));
+            }
+        }
+        None
+    }
+}
 
 /// Whether the path matches one of the traversal patterns. Case-insensitive
 /// for percent-encoded forms — `%2E%2E`, `%2e%2e` and `%252e` all decode to

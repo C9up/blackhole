@@ -103,9 +103,14 @@ export class CspKeywords {
 /** The registry every policy is checked and resolved against. */
 export const cspKeywords = new CspKeywords();
 
-cspKeywords.register("@nonce", (_request, _response, nonce) =>
-	nonce ? `'nonce-${nonce}'` : "",
-);
+/** What `@nonce` stands for unless the application registers it again. */
+export const nonceResolver: CspKeywordResolver = (
+	_request,
+	_response,
+	nonce,
+) => (nonce ? `'nonce-${nonce}'` : "");
+
+cspKeywords.register("@nonce", nonceResolver);
 
 /**
  * `policy` with each keyword replaced by what its resolver answers for this

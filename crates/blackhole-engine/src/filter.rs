@@ -210,27 +210,11 @@ impl BlackholeFilter {
 
     /// Path traversal and parameter pollution. The rejection, if any.
     fn check_shield(&self, request: &Request) -> Option<Response> {
-        if self.config.path_traversal && crate::shield::contains_traversal(&request.path) {
-            return Some(Response::json(
-                400,
-                r#"{"error":{"code":"E_BLACKHOLE_PATH_TRAVERSAL","message":"Path traversal detected"}}"#,
-            ));
+        crate::shield::Shield {
+            path_traversal: self.config.path_traversal,
+            param_pollution: self.config.param_pollution,
         }
-
-        if self.config.param_pollution {
-            if let Some(dup) = crate::shield::first_duplicate_key(&request.query) {
-                let escaped = dup.replace('\\', r"\\").replace('"', r#"\""#);
-                return Some(Response::json(
-                    400,
-                    &format!(
-                        r#"{{"error":{{"code":"E_BLACKHOLE_PARAMETER_POLLUTION","message":"Duplicate parameter: {}"}}}}"#,
-                        escaped
-                    ),
-                ));
-            }
-        }
-
-        None
+        .check(&request.path, &request.query)
     }
 
     /// The Origin check and the signed double-submit token. The rejection, if any.

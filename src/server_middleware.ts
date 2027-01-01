@@ -13,9 +13,30 @@
  *   router.use([() => import('@c9up/blackhole/middleware')])
  */
 
-import { blackholeServerMiddleware, type ReamContext } from "./middleware.js";
+import { nativeBinaryFile } from "./index.js";
+import {
+	blackholeServerMiddleware,
+	type ContainerResolver,
+	type ReamContext,
+	resolveBlackhole,
+} from "./middleware.js";
 
 export default class BlackholeServerMiddleware {
+	/**
+	 * The shield alone, run by Ream's native server before JavaScript when this
+	 * middleware is the first of `server.use()`. The refusals are the ones
+	 * `handle()` gives, and what is let through still goes through `handle()`.
+	 */
+	static async native(
+		container: ContainerResolver,
+	): Promise<{ file: string; config: string } | undefined> {
+		const config = (await resolveBlackhole(container)).nativeConfig();
+		const file = nativeBinaryFile();
+		return config === undefined || file === undefined
+			? undefined
+			: { file, config };
+	}
+
 	handle(ctx: ReamContext, next: () => Promise<void> | void): Promise<void> {
 		return blackholeServerMiddleware(ctx, next);
 	}

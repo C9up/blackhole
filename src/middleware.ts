@@ -46,7 +46,7 @@ import {
  * runtime and stays framework-agnostic. A host that provides none (non-Ream, or
  * a misconfigured kernel) yields no resolution and the middleware throws.
  */
-interface ContainerResolver {
+export interface ContainerResolver {
 	make(token: string): Promise<unknown>;
 }
 
@@ -179,12 +179,14 @@ function appendVary(ctx: ReamContext, value: string): void {
 }
 
 /** The `Blackhole` the provider registered, from the request's own resolver. */
-async function resolveBlackhole(ctx: ReamContext): Promise<Blackhole> {
+export async function resolveBlackhole(
+	container: ContainerResolver | undefined,
+): Promise<Blackhole> {
 	// Resolve the Blackhole instance from the request's IoC resolver
 	// (`ctx.containerResolver`, Adonis idiom) — reading from the context Ream
 	// hands us, NOT by importing `@c9up/ream/services/app`. That keeps blackhole
 	// framework-agnostic at runtime while still builds standalone.
-	const resolved = await ctx.containerResolver?.make(BLACKHOLE_KEY);
+	const resolved = await container?.make(BLACKHOLE_KEY);
 	if (!isBlackhole(resolved)) {
 		throw new E_BLACKHOLE_NOT_REGISTERED();
 	}
@@ -404,7 +406,7 @@ export async function blackholeServerMiddleware(
 	ctx: ReamContext,
 	next: ReamNext,
 ): Promise<void> {
-	const bh = await resolveBlackhole(ctx);
+	const bh = await resolveBlackhole(ctx.containerResolver);
 	const checks: EngineCheck[] = bh.rateLimitKeyedByRequest()
 		? ["shield"]
 		: ["rateLimit", "shield"];
@@ -417,7 +419,7 @@ export async function blackholeMiddleware(ctx: ReamContext, next: ReamNext) {
 	// The instance the server tier resolved for this very request, when it ran:
 	// asking the container again returned the same one.
 	const guardedWith = guardedByServer.get(ctx);
-	const bh = guardedWith ?? (await resolveBlackhole(ctx));
+	const bh = guardedWith ?? (await resolveBlackhole(ctx.containerResolver));
 
 	// Alone, this middleware runs every check. After the server-tier one, only
 	// what that one left: CSRF, and the rate limit when it is keyed per request.

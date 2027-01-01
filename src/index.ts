@@ -18,12 +18,16 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { arch, platform } from "node:process";
+import { fileURLToPath } from "node:url";
 import type { ErrorClass } from "@c9up/flare";
 import { clientKey } from "./clientKey.js";
 import {
 	type CspKeywordResolver,
 	cspKeywords,
+	nonceResolver,
 	resolveCspKeywords,
 } from "./cspKeywords.js";
 import { durationToSeconds } from "./duration.js";
@@ -55,6 +59,7 @@ import {
 	hasFunctions,
 	loadNativeBinary,
 	muslHint,
+	nativeBinarySuffix,
 	outdatedNodeFix,
 	supportedTargets,
 } from "./vendor/nativeBinary.js";
@@ -136,6 +141,19 @@ function remedy(
 const attempt = loadNativeBinary(isNativeModule, NATIVE_CALLS, {
 	packageName: PACKAGE_NAME,
 });
+
+/** The binary loaded above, for a host that calls the engine without JavaScript. */
+export function nativeBinaryFile(): string | undefined {
+	if (!attempt.loaded) return undefined;
+	const suffix = nativeBinarySuffix();
+	// The two places `loadNativeBinary` looks in, in its order.
+	const local = fileURLToPath(
+		new URL(`../index.${suffix}.node`, import.meta.url),
+	);
+	return existsSync(local)
+		? local
+		: createRequire(import.meta.url).resolve(`${PACKAGE_NAME}-${suffix}`);
+}
 
 /** Every code the engine sends, with the class it becomes. */
 const ENGINE_ERRORS = new Map<string, ErrorClass<[string]>>([
@@ -1224,6 +1242,13 @@ export interface Blackhole {
 		nonce?: string,
 		target?: CspKeywordTarget,
 	): Record<string, string>;
+	/**
+	 * What the engine needs to refuse a request on its own, before JavaScript
+	 * ({@link nativeBinaryFile} is its file) — or `undefined` when JavaScript
+	 * has a part in the refusal: a rate limit counted before the shield, or a
+	 * CSP keyword resolved per request.
+	 */
+	nativeConfig(): string | undefined;
 	/** Does the configured CSP use the `@nonce` token (→ a per-request nonce is needed)? */
 	cspHasNonce(): boolean;
 	/** Generate a fresh CSP nonce (base64). */
@@ -1625,6 +1650,25 @@ export function createBlackhole(options: BlackholeOptions = {}): Blackhole {
 				nonce,
 			);
 			return { ...baseHeaders, [cspHeaderName]: csp };
+		},
+		nativeConfig() {
+			if (!shieldActive) return undefined;
+			if (rateLimit !== undefined && rateLimit.keyFor === undefined) {
+				return undefined;
+			}
+			// A refusal is given no nonce, so `@nonce` is dropped from it: with
+			// that keyword alone, every refusal carries the same headers.
+			for (const resolver of cspResolvers.values()) {
+				if (resolver !== nonceResolver) return undefined;
+			}
+			return JSON.stringify({
+				pathTraversal: options.pathTraversal ?? true,
+				paramPollution: options.paramPollution ?? true,
+				headers: {
+					...this.securityHeaders(),
+					"content-type": "application/json",
+				},
+			});
 		},
 		cspHasNonce() {
 			return cspHasNonce;

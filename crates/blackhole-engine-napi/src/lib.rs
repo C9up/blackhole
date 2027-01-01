@@ -1,5 +1,7 @@
 //! NAPI bindings for blackhole-engine.
 
+mod module;
+
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use std::panic::catch_unwind;

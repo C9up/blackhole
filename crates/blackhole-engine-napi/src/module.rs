@@ -3,7 +3,7 @@
 //!
 //! The types below are the C interface of Ream's server, written out from its
 //! `crates/ream-http/src/module.rs` at [`VERSION`]: the layouts must match, and
-//! Ream refuses to start on another version. Requests the shield lets through
+//! Ream refuses to start on a later version. Requests the shield lets through
 //! still go through the whole middleware.
 
 use blackhole_engine::shield::Shield;
